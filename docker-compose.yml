@@ -1,0 +1,114 @@
+version: '3.8'
+
+services:
+  app:
+    image: sail-8.4/app
+    build:
+      context: ./vendor/laravel/sail/runtimes/8.4
+      dockerfile: Dockerfile
+      args:
+        WWWGROUP: '${WWWGROUP}'
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    ports:
+      - '${APP_PORT:-80}:80'
+    environment:
+      WWWUSER: '${WWWUSER}'
+      LARAVEL_SAIL: 1
+      XDEBUG_MODE: '${SAIL_XDEBUG_MODE:-off}'
+      XDEBUG_CONFIG: '${SAIL_XDEBUG_CONFIG:-client_host=host.docker.internal}'
+    volumes:
+      - '.:/var/www/html'
+    networks:
+      - contabilidad-network
+    depends_on:
+      - pgbouncer
+      - redis
+
+  worker:
+    image: sail-8.4/app
+    command: php artisan queue:work redis --sleep=3 --tries=3 --max-time=3600
+    environment:
+      WWWUSER: '${WWWUSER}'
+      LARAVEL_SAIL: 1
+    volumes:
+      - '.:/var/www/html'
+    networks:
+      - contabilidad-network
+    depends_on:
+      - redis
+      - pgbouncer
+
+  pgsql:
+    image: 'postgres:16-alpine'
+    ports:
+      - '${FORWARD_DB_PORT:-5432}:5432'
+    environment:
+      PGPASSWORD: '${DB_PASSWORD:-password}'
+      POSTGRES_DB: '${DB_DATABASE}'
+      POSTGRES_USER: '${DB_USERNAME}'
+      POSTGRES_PASSWORD: '${DB_PASSWORD:-password}'
+    volumes:
+      - 'contabilidad-pgsql:/var/lib/postgresql/data'
+    networks:
+      - contabilidad-network
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-d", "${DB_DATABASE}", "-U", "${DB_USERNAME}"]
+      retries: 3
+      timeout: 5s
+    command: 
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "work_mem=32MB"
+      - "-c"
+      - "synchronous_commit=on"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_connections=100"
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    ports:
+      - "6432:5432"
+    environment:
+      DB_USER: '${DB_USERNAME}'
+      DB_PASSWORD: '${DB_PASSWORD:-password}'
+      DB_HOST: 'pgsql'
+      DB_NAME: '${DB_DATABASE}'
+      POOL_MODE: 'transaction'
+      MAX_CLIENT_CONN: '1000'
+      DEFAULT_POOL_SIZE: '20'
+      IGNORE_STARTUP_PARAMETERS: 'extra_float_digits'
+      AUTH_TYPE: 'scram-sha-256'
+    networks:
+      - contabilidad-network
+    depends_on:
+      pgsql:
+        condition: service_healthy
+
+  redis:
+    image: 'redis:7-alpine'
+    ports:
+      - '${FORWARD_REDIS_PORT:-6379}:6379'
+    volumes:
+      - 'contabilidad-redis:/data'
+    networks:
+      - contabilidad-network
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      retries: 3
+      timeout: 5s
+
+networks:
+  contabilidad-network:
+    driver: bridge
+
+volumes:
+  contabilidad-pgsql:
+    driver: local
+  contabilidad-redis:
+    driver: local
